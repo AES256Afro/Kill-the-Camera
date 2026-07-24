@@ -6,6 +6,10 @@ A playable browser vertical slice for an original ratings-driven dungeon rogueli
 
 - one hyper-lethal Floor 1 survival arena
 - momentum melee, dash, scrap bombs, knockback, and friendly-fire damage
+- solid and destructible arena cover
+- corrosive floor hazards that damage crawlers and enemies
+- scavenger, brute, and ranged enemy behaviors
+- finite explosives, scrap drops, field crafting, and medical pickups
 - reactive audience rating, score, countdown, System AI, and death summary
 - room-code links that can be shared and opened from Discord
 - responsive keyboard, mouse, and compact-screen presentation

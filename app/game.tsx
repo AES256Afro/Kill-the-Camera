@@ -3,9 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type Mode = "lobby" | "playing" | "dead" | "won";
-type Mob = { x: number; y: number; vx: number; vy: number; hp: number; r: number; kind: number };
+type Mob = { x: number; y: number; vx: number; vy: number; hp: number; r: number; kind: number; attack: number };
 type Bomb = { x: number; y: number; fuse: number };
 type Debris = { x: number; y: number; vx: number; vy: number; life: number; color: string };
+type Shot = { x: number; y: number; vx: number; vy: number; life: number };
+type Pickup = { x: number; y: number; kind: "scrap" | "med"; life: number };
+type Block = { x: number; y: number; w: number; h: number; hp: number };
+type Hazard = { x: number; y: number; r: number; phase: number };
 
 const SYSTEM_LINES = [
   "Momentum registered. The audience does enjoy blunt-force accounting.",
@@ -24,12 +28,12 @@ function roomCode() {
 export default function Game() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const frameRef = useRef(0);
-  const inputRef = useRef({ keys: new Set<string>(), x: 0, y: 0, hit: false, bomb: false, dash: false });
-  const worldRef = useRef({ mobs: [] as Mob[], bombs: [] as Bomb[], debris: [] as Debris[], player: { x: 400, y: 300, hp: 100 }, score: 0, ratings: 34, kills: 0, time: 75, last: 0, spawn: 0, swing: 0, dash: 0 });
+  const inputRef = useRef({ keys: new Set<string>(), x: 0, y: 0, hit: false, bomb: false, dash: false, craft: false });
+  const worldRef = useRef({ mobs: [] as Mob[], bombs: [] as Bomb[], debris: [] as Debris[], shots: [] as Shot[], pickups: [] as Pickup[], blocks: [] as Block[], hazards: [] as Hazard[], player: { x: 400, y: 300, hp: 100 }, score: 0, ratings: 34, kills: 0, time: 90, last: 0, spawn: 0, swing: 0, dash: 0, bombStock: 3, scrap: 0 });
   const [mode, setMode] = useState<Mode>("lobby");
   const [name, setName] = useState("UNCLAIMED ASSET");
   const [room, setRoom] = useState("");
-  const [hud, setHud] = useState({ hp: 100, ratings: 34, score: 0, kills: 0, time: 75 });
+  const [hud, setHud] = useState({ hp: 100, ratings: 34, score: 0, kills: 0, time: 90, bombs: 3, scrap: 0, threats: 0 });
   const [ai, setAi] = useState("Sign the waiver. It is decorative.");
   const [feed, setFeed] = useState<string[]>(["CHANNEL 0: Intake signal acquired.", "SPONSOR POOL: No active interest."]);
   const [copied, setCopied] = useState(false);
@@ -41,8 +45,8 @@ export default function Game() {
 
   const resetWorld = useCallback(() => {
     const w = worldRef.current;
-    Object.assign(w, { mobs: [], bombs: [], debris: [], player: { x: 400, y: 300, hp: 100 }, score: 0, ratings: 34, kills: 0, time: 75, last: 0, spawn: 0, swing: 0, dash: 0 });
-    setHud({ hp: 100, ratings: 34, score: 0, kills: 0, time: 75 });
+    Object.assign(w, { mobs: [], bombs: [], debris: [], shots: [], pickups: [], blocks: [], hazards: [], player: { x: 400, y: 300, hp: 100 }, score: 0, ratings: 34, kills: 0, time: 90, last: 0, spawn: 0, swing: 0, dash: 0, bombStock: 3, scrap: 0 });
+    setHud({ hp: 100, ratings: 34, score: 0, kills: 0, time: 90, bombs: 3, scrap: 0, threats: 0 });
   }, []);
 
   const begin = useCallback((create = false) => {
@@ -73,6 +77,7 @@ export default function Game() {
       inputRef.current.keys.add(e.key.toLowerCase());
       if (e.code === "Space") { e.preventDefault(); inputRef.current.dash = true; }
       if (e.key.toLowerCase() === "q") inputRef.current.bomb = true;
+      if (e.key.toLowerCase() === "e") inputRef.current.craft = true;
     };
     const up = (e: KeyboardEvent) => inputRef.current.keys.delete(e.key.toLowerCase());
     addEventListener("keydown", down);
@@ -107,11 +112,36 @@ export default function Game() {
     const burst = (x: number, y: number, color: string, count = 10) => {
       for (let i = 0; i < count; i++) w.debris.push({ x, y, vx: (Math.random() - .5) * 260, vy: (Math.random() - .5) * 260, life: .4 + Math.random() * .6, color });
     };
+    const circleBlock = (x: number, y: number, r: number, block: Block) => {
+      const nx = Math.max(block.x, Math.min(x, block.x + block.w));
+      const ny = Math.max(block.y, Math.min(y, block.y + block.h));
+      return Math.hypot(x - nx, y - ny) < r;
+    };
+    const blocked = (x: number, y: number, r: number) => w.blocks.some(block => block.hp > 0 && circleBlock(x, y, r, block));
+    const moveCircle = (body: { x: number; y: number }, vx: number, vy: number, r: number, dt: number, W: number, H: number) => {
+      const nx = Math.max(r + 12, Math.min(W - r - 12, body.x + vx * dt));
+      if (!blocked(nx, body.y, r)) body.x = nx;
+      const ny = Math.max(r + 12, Math.min(H - r - 12, body.y + vy * dt));
+      if (!blocked(body.x, ny, r)) body.y = ny;
+    };
 
     const loop = (now: number) => {
       const dt = Math.min((now - (w.last || now)) / 1000, .035);
       w.last = now;
       const W = rect.width, H = rect.height;
+      if (!w.blocks.length) {
+        w.blocks = [
+          { x: W * .2, y: H * .26, w: 130, h: 28, hp: 180 },
+          { x: W * .58, y: H * .64, w: 190, h: 30, hp: 220 },
+          { x: W * .74, y: H * .18, w: 30, h: 145, hp: 160 },
+          { x: W * .38, y: H * .46, w: 38, h: 100, hp: 140 },
+        ];
+        w.hazards = [
+          { x: W * .48, y: H * .22, r: 58, phase: Math.random() * 4 },
+          { x: W * .81, y: H * .76, r: 68, phase: Math.random() * 4 },
+        ];
+        w.player.x = W * .5; w.player.y = H * .82;
+      }
       const inp = inputRef.current;
       let dx = Number(inp.keys.has("d") || inp.keys.has("arrowright")) - Number(inp.keys.has("a") || inp.keys.has("arrowleft"));
       let dy = Number(inp.keys.has("s") || inp.keys.has("arrowdown")) - Number(inp.keys.has("w") || inp.keys.has("arrowup"));
@@ -120,8 +150,7 @@ export default function Game() {
       w.dash = Math.max(0, w.dash - dt);
       const speed = w.dash > 0 ? 530 : 220;
       if (inp.dash && w.dash <= 0) { w.dash = .18; inp.dash = false; burst(w.player.x, w.player.y, "#f4d20b", 7); }
-      w.player.x = Math.max(24, Math.min(W - 24, w.player.x + dx * speed * dt));
-      w.player.y = Math.max(45, Math.min(H - 24, w.player.y + dy * speed * dt));
+      moveCircle(w.player, dx * speed, dy * speed, 14, dt, W, H);
 
       w.swing = Math.max(0, w.swing - dt);
       if (inp.hit && w.swing <= 0) {
@@ -136,7 +165,20 @@ export default function Game() {
       }
       if (inp.bomb) {
         inp.bomb = false;
-        if (w.bombs.length < 2) w.bombs.push({ x: w.player.x, y: w.player.y, fuse: 1.25 });
+        if (w.bombStock > 0 && w.bombs.length < 2) {
+          w.bombStock--; w.bombs.push({ x: w.player.x, y: w.player.y, fuse: 1.25 });
+        } else if (w.bombStock <= 0) {
+          setAi("Explosives inventory: zero. Perhaps scavenge before pressing the button harder.");
+        }
+      }
+      if (inp.craft) {
+        inp.craft = false;
+        if (w.scrap >= 3) {
+          w.scrap -= 3; w.bombStock++; w.score += 50;
+          setFeed(f => ["FIELD CRAFT: Scrap bomb assembled. Warranty void.", ...f].slice(0, 5));
+        } else {
+          setAi(`Crafting denied. ${3 - w.scrap} more scrap required. The floor is literally covered in trash.`);
+        }
       }
 
       w.time -= dt;
@@ -144,8 +186,11 @@ export default function Game() {
       if (w.spawn <= 0) {
         const side = Math.floor(Math.random() * 4);
         const pos = side % 2 ? { x: Math.random() * W, y: side === 1 ? -20 : H + 20 } : { x: side === 0 ? -20 : W + 20, y: Math.random() * H };
-        w.mobs.push({ ...pos, vx: 0, vy: 0, hp: 55 + w.kills * 1.5, r: 15 + Math.random() * 7, kind: Math.floor(Math.random() * 3) });
-        w.spawn = Math.max(.32, 1.05 - w.kills * .018);
+        const kind = Math.floor(Math.random() * 3);
+        const baseHp = kind === 0 ? 42 : kind === 1 ? 125 : 62;
+        const radius = kind === 0 ? 13 : kind === 1 ? 23 : 16;
+        w.mobs.push({ ...pos, vx: 0, vy: 0, hp: baseHp + w.kills * 1.4, r: radius, kind, attack: .5 + Math.random() });
+        w.spawn = Math.max(.48, 1.25 - w.kills * .016);
       }
 
       for (const b of w.bombs) {
@@ -153,6 +198,11 @@ export default function Game() {
         if (b.fuse <= 0) {
           burst(b.x, b.y, "#f4d20b", 34);
           for (const m of w.mobs) if (Math.hypot(m.x - b.x, m.y - b.y) < 150) m.hp -= 120;
+          for (const block of w.blocks) {
+            const cx = block.x + block.w / 2, cy = block.y + block.h / 2;
+            if (Math.hypot(cx - b.x, cy - b.y) < 170) block.hp -= 115;
+            if (block.hp <= 0) burst(cx, cy, "#777b73", 24);
+          }
           if (Math.hypot(w.player.x - b.x, w.player.y - b.y) < 105 && w.dash <= 0) w.player.hp -= 28;
           w.ratings = Math.min(100, w.ratings + 11);
         }
@@ -161,13 +211,45 @@ export default function Game() {
 
       for (const m of w.mobs) {
         const mx = w.player.x - m.x, my = w.player.y - m.y, ml = Math.hypot(mx, my) || 1;
-        m.vx += mx / ml * 520 * dt; m.vy += my / ml * 520 * dt;
-        m.vx *= .94; m.vy *= .94; m.x += m.vx * dt; m.y += m.vy * dt;
-        if (ml < m.r + 17 && w.dash <= 0) { w.player.hp -= 19 * dt; w.ratings = Math.min(100, w.ratings + 4 * dt); }
+        m.attack -= dt;
+        if (m.kind === 2 && ml < 430 && ml > 170) {
+          m.vx -= mx / ml * 180 * dt; m.vy -= my / ml * 180 * dt;
+          if (m.attack <= 0) {
+            w.shots.push({ x: m.x, y: m.y, vx: mx / ml * 285, vy: my / ml * 285, life: 2.2 });
+            m.attack = 1.55;
+          }
+        } else {
+          const force = m.kind === 0 ? 790 : m.kind === 1 ? 360 : 430;
+          m.vx += mx / ml * force * dt; m.vy += my / ml * force * dt;
+        }
+        m.vx *= .94; m.vy *= .94;
+        moveCircle(m, m.vx, m.vy, m.r, dt, W, H);
+        if (ml < m.r + 17 && w.dash <= 0) {
+          w.player.hp -= (m.kind === 1 ? 34 : 18) * dt;
+          w.ratings = Math.min(100, w.ratings + 4 * dt);
+        }
+      }
+      for (const shot of w.shots) {
+        shot.x += shot.vx * dt; shot.y += shot.vy * dt; shot.life -= dt;
+        if (blocked(shot.x, shot.y, 4)) shot.life = 0;
+        if (Math.hypot(shot.x - w.player.x, shot.y - w.player.y) < 18 && w.dash <= 0) {
+          w.player.hp -= 12; shot.life = 0; burst(shot.x, shot.y, "#e1261c", 5);
+        }
+      }
+      w.shots = w.shots.filter(shot => shot.life > 0 && shot.x > 0 && shot.y > 0 && shot.x < W && shot.y < H);
+
+      for (const hazard of w.hazards) {
+        hazard.phase += dt;
+        if (Math.hypot(w.player.x - hazard.x, w.player.y - hazard.y) < hazard.r && w.dash <= 0) w.player.hp -= 8 * dt;
+        for (const m of w.mobs) if (Math.hypot(m.x - hazard.x, m.y - hazard.y) < hazard.r) m.hp -= 5 * dt;
       }
       const dead = w.mobs.filter(m => m.hp <= 0);
       if (dead.length) {
-        dead.forEach(m => burst(m.x, m.y, "#971a16", 13));
+        dead.forEach(m => {
+          burst(m.x, m.y, "#971a16", 13);
+          if (Math.random() < .62) w.pickups.push({ x: m.x, y: m.y, kind: "scrap", life: 16 });
+          if (Math.random() < .1) w.pickups.push({ x: m.x + 8, y: m.y, kind: "med", life: 13 });
+        });
         w.kills += dead.length; w.score += dead.length * 125; w.ratings = Math.min(100, w.ratings + dead.length * 4.5);
         if (w.kills % 4 === 0) {
           setAi(SYSTEM_LINES[Math.floor(Math.random() * SYSTEM_LINES.length)]);
@@ -175,6 +257,15 @@ export default function Game() {
         }
       }
       w.mobs = w.mobs.filter(m => m.hp > 0);
+      for (const pickup of w.pickups) {
+        pickup.life -= dt;
+        if (Math.hypot(pickup.x - w.player.x, pickup.y - w.player.y) < 28) {
+          if (pickup.kind === "scrap") { w.scrap++; w.score += 20; }
+          else { w.player.hp = Math.min(100, w.player.hp + 18); }
+          pickup.life = 0; burst(pickup.x, pickup.y, pickup.kind === "scrap" ? "#f4d20b" : "#d8e9dc", 5);
+        }
+      }
+      w.pickups = w.pickups.filter(pickup => pickup.life > 0);
       w.ratings = Math.max(0, w.ratings - 1.8 * dt);
       for (const d of w.debris) { d.x += d.vx * dt; d.y += d.vy * dt; d.vx *= .95; d.vy *= .95; d.life -= dt; }
       w.debris = w.debris.filter(d => d.life > 0);
@@ -183,10 +274,32 @@ export default function Game() {
       ctx.strokeStyle = "#1d211e"; ctx.lineWidth = 1;
       for (let x = 0; x < W; x += 58) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
       for (let y = 0; y < H; y += 58) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
-      ctx.fillStyle = "#181b19";
-      [[W*.23,H*.3,110,22],[W*.64,H*.68,160,24],[W*.76,H*.2,24,120]].forEach(a => ctx.fillRect(...a as [number,number,number,number]));
+      for (const hazard of w.hazards) {
+        const glow = .5 + Math.sin(hazard.phase * 2.4) * .12;
+        ctx.globalAlpha = glow; ctx.fillStyle = "#5d6b19";
+        ctx.beginPath(); ctx.arc(hazard.x, hazard.y, hazard.r, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = .55; ctx.strokeStyle = "#b7c832"; ctx.setLineDash([5, 9]);
+        ctx.beginPath(); ctx.arc(hazard.x, hazard.y, hazard.r - 7, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
+      for (const block of w.blocks) {
+        if (block.hp <= 0) continue;
+        ctx.fillStyle = block.hp < 90 ? "#343633" : "#202321";
+        ctx.fillRect(block.x, block.y, block.w, block.h);
+        ctx.strokeStyle = block.hp < 90 ? "#e1261c" : "#535750"; ctx.strokeRect(block.x, block.y, block.w, block.h);
+        ctx.fillStyle = "#f4d20b"; ctx.fillRect(block.x + 5, block.y + 5, Math.min(block.w - 10, 24), 3);
+      }
       ctx.strokeStyle = "#766b16"; ctx.setLineDash([9, 8]); ctx.strokeRect(11, 11, W - 22, H - 22); ctx.setLineDash([]);
 
+      for (const pickup of w.pickups) {
+        ctx.save(); ctx.translate(pickup.x, pickup.y); ctx.rotate(now / 450);
+        ctx.fillStyle = pickup.kind === "scrap" ? "#f4d20b" : "#d8e9dc";
+        ctx.fillRect(-6, -6, 12, 12); ctx.restore();
+      }
+      for (const shot of w.shots) {
+        ctx.fillStyle = "#e1261c"; ctx.shadowColor = "#e1261c"; ctx.shadowBlur = 12;
+        ctx.beginPath(); ctx.arc(shot.x, shot.y, 4, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+      }
       for (const b of w.bombs) {
         ctx.fillStyle = b.fuse % .25 < .12 ? "#f4d20b" : "#5b5315"; ctx.beginPath(); ctx.arc(b.x, b.y, 8, 0, Math.PI * 2); ctx.fill();
         ctx.strokeStyle = "#f4d20b55"; ctx.beginPath(); ctx.arc(b.x, b.y, 150 * (1 - b.fuse / 1.25), 0, Math.PI * 2); ctx.stroke();
@@ -206,7 +319,7 @@ export default function Game() {
 
       if (Math.floor(now / 120) % 2 === 0) { ctx.fillStyle = "#e1261c"; ctx.fillRect(W - 58, 19, 8, 8); ctx.fillStyle = "#d8d4ca"; ctx.font = "9px monospace"; ctx.fillText("CAM 04", W - 45, 27); }
 
-      setHud({ hp: Math.max(0, Math.round(w.player.hp)), ratings: Math.round(w.ratings), score: w.score, kills: w.kills, time: Math.max(0, Math.ceil(w.time)) });
+      setHud({ hp: Math.max(0, Math.round(w.player.hp)), ratings: Math.round(w.ratings), score: w.score, kills: w.kills, time: Math.max(0, Math.ceil(w.time)), bombs: w.bombStock, scrap: w.scrap, threats: w.mobs.length });
       if (w.player.hp <= 0) { setMode("dead"); setAi("Contract terminated. Viewer poll indicates mild disappointment."); return; }
       if (w.time <= 0) { setMode("won"); setAi("Floor cleared. You remain legally alive pending audit."); return; }
       frameRef.current = requestAnimationFrame(loop);
@@ -233,8 +346,8 @@ export default function Game() {
               <div className="stat health-wrap">Crawler integrity <strong>{hud.hp}%</strong><div className="bar"><i style={{ width: `${hud.hp}%` }} /></div></div>
               <div className="stat">Floor 01 / 18<strong>{String(Math.floor(hud.time / 60)).padStart(2,"0")}:{String(hud.time % 60).padStart(2,"0")}</strong></div>
             </div>
-            <div className="objective">Qualifier: <b>Remain entertaining until floor unlock</b></div>
-            <div className="controls"><span className="key"><b>WASD</b> Move</span><span className="key"><b>Click</b> Pipe swing</span><span className="key"><b>Space</b> Dash</span><span className="key"><b>Q</b> Scrap bomb</span></div>
+            <div className="objective">Qualifier: <b>Survive extraction</b> // {hud.threats} active threats // {hud.scrap}/3 scrap</div>
+            <div className="controls"><span className="key"><b>WASD</b> Move</span><span className="key"><b>Click</b> Pipe swing</span><span className="key"><b>Space</b> Dash</span><span className="key"><b>Q</b> Bomb ({hud.bombs})</span><span className="key"><b>E</b> Craft at 3 scrap</span></div>
           </div>
 
           {mode === "lobby" && (
@@ -288,8 +401,9 @@ export default function Game() {
             <div className="panel-title">Improvised loadout</div>
             <div className="loadout">
               <div className="slot hot">Main hand<b>Lead pipe</b></div>
-              <div className="slot hot">Utility<b>Scrap bomb x∞</b></div>
+              <div className="slot hot">Utility<b>Scrap bomb x{hud.bombs}</b></div>
               <div className="slot">Armor<b>Street clothes</b></div>
+              <div className="slot">Salvage<b>Scrap x{hud.scrap}</b></div>
               <div className="slot">Crew room<b>{room || "OFFLINE"}</b></div>
             </div>
           </section>
