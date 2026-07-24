@@ -6,7 +6,7 @@ const display = Oswald({ variable: "--font-display", subsets: ["latin"] });
 const mono = Geist_Mono({ variable: "--font-mono", subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://kill-the-camera.games"),
+  metadataBase: new URL("https://kill-the-camera.aes256afro.chatgpt.site"),
   title: "Kill the Camera",
   description: "A hyper-lethal ratings-driven dungeon roguelite.",
   openGraph: {
